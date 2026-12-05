@@ -1,0 +1,161 @@
+"""
+SEUS Community 每日自动抽奖脚本
+流程：账号密码登录 -> 打开抽奖页 -> 记录积分/剩余次数 -> 抽奖（最多3次）-> 发送 TG 消息
+"""
+import os
+import re
+import time
+import requests
+from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+BASE = "https://s.eus"
+LOGIN_URL = f"{BASE}/zh/auth/login"
+LOTTERY_URL = f"{BASE}/zh/lottery"
+MAX_DRAWS = 3
+
+EMAIL = os.environ["SEUS_EMAIL"]
+PASSWORD = os.environ["SEUS_PASSWORD"]
+TG_TOKEN = os.environ.get("TG_BOT_TOKEN", "")
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "")
+
+
+def send_tg(text: str):
+    print(text)
+    if not TG_TOKEN or not TG_CHAT_ID:
+        print("未配置 TG_BOT_TOKEN / TG_CHAT_ID，跳过推送")
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            json={"chat_id": TG_CHAT_ID, "text": text, "disable_web_page_preview": True},
+            timeout=20,
+        )
+    except Exception as e:
+        print("TG 推送失败:", e)
+
+
+def body_text(page) -> str:
+    return page.locator("body").inner_text()
+
+
+def get_points(page) -> str:
+    """读取右侧 SEUS Coin 当前积分"""
+    m = re.search(r"SEUS Coin\s+([\d,]+(?:\.\d+)?)", body_text(page))
+    return m.group(1) if m else "未知"
+
+
+def get_remaining(page) -> int:
+    """读取 '今日剩余 N 次'"""
+    m = re.search(r"今日剩余\s*(\d+)\s*次", body_text(page))
+    return int(m.group(1)) if m else -1
+
+
+def login(page):
+    page.goto(LOGIN_URL, wait_until="domcontentloaded")
+    page.wait_for_timeout(2000)
+    # 切换到“账号密码”标签
+    page.get_by_text("账号密码", exact=True).first.click()
+    page.wait_for_timeout(800)
+
+    email_input = page.locator(
+        'input[type="email"], input[name="email"], input[autocomplete="email"], input[autocomplete="username"]'
+    ).first
+    email_input.fill(EMAIL)
+    page.locator('input[type="password"]').first.fill(PASSWORD)
+
+    page.get_by_role("button", name=re.compile(r"^\s*登录\s*$")).first.click()
+    # 等待跳离登录页
+    page.wait_for_url(lambda url: "/auth/login" not in url, timeout=30000)
+    print("登录成功:", page.url)
+
+
+def close_popup(page):
+    """关闭抽奖结果弹窗"""
+    for name in ["关闭", "确定", "知道了", "好的", "我知道了", "收下", "继续", "OK"]:
+        btn = page.get_by_role("button", name=name, exact=True)
+        if btn.count() > 0 and btn.first.is_visible():
+            btn.first.click()
+            page.wait_for_timeout(1000)
+            return
+    close_icon = page.locator('[role="dialog"] button[aria-label*="lose"], [role="dialog"] button:has(svg)').first
+    if close_icon.count() > 0 and close_icon.is_visible():
+        close_icon.click()
+    else:
+        page.keyboard.press("Escape")
+    page.wait_for_timeout(1000)
+
+
+def draw_once(page) -> str:
+    """点击立即抽奖并返回结果文字"""
+    page.get_by_text("立即抽奖").first.click()
+    result = ""
+    try:
+        dialog = page.locator('[role="dialog"], [role="alertdialog"]').first
+        dialog.wait_for(state="visible", timeout=20000)
+        page.wait_for_timeout(800)
+        result = " ".join(dialog.inner_text().split())
+    except PWTimeout:
+        # 没有弹窗时，读取“本轮结果”区域
+        page.wait_for_timeout(3000)
+        m = re.search(r"本轮结果\s+([^\n]+)", body_text(page))
+        result = m.group(1).strip() if m else "未识别到结果"
+    close_popup(page)
+    return result
+
+
+def main():
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        ctx = browser.new_context(
+            locale="zh-CN",
+            viewport={"width": 1440, "height": 900},
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+        )
+        page = ctx.new_page()
+        try:
+            login(page)
+
+            page.goto(LOTTERY_URL, wait_until="domcontentloaded")
+            page.get_by_text("立即抽奖").first.wait_for(timeout=30000)
+            page.wait_for_timeout(2000)
+
+            before = get_points(page)
+            remaining = get_remaining(page)
+            print(f"抽奖前积分: {before}, 今日剩余: {remaining}")
+
+            times = MAX_DRAWS if remaining < 0 else min(remaining, MAX_DRAWS)
+            results = []
+            for i in range(times):
+                r = draw_once(page)
+                print(f"第 {i + 1} 次: {r}")
+                results.append(f"第{i + 1}次：{r}")
+                page.wait_for_timeout(1500)
+
+            page.reload(wait_until="domcontentloaded")
+            page.get_by_text("立即抽奖").first.wait_for(timeout=30000)
+            page.wait_for_timeout(2000)
+            after = get_points(page)
+            left = get_remaining(page)
+
+            msg = [
+                "🎰 SEUS 每日抽奖",
+                f"账号：{EMAIL}",
+                f"抽奖前积分：{before} SEC",
+                f"今日可抽：{remaining if remaining >= 0 else '未知'} 次",
+                "",
+            ]
+            msg += results if results else ["今日没有抽奖次数"]
+            msg += ["", f"抽奖后积分：{after} SEC", f"剩余次数：{left if left >= 0 else '未知'}"]
+            send_tg("\n".join(msg))
+        except Exception as e:
+            send_tg(f"❌ SEUS 抽奖失败\n账号：{EMAIL}\n错误：{e}\n页面：{page.url}")
+            raise
+        finally:
+            browser.close()
+
+
+if __name__ == "__main__":
+    main()
