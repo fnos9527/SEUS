@@ -1,0 +1,48 @@
+name: SEUS Daily Lottery
+
+on:
+  schedule:
+    - cron: "30 0 * * *"   # 每天 UTC 00:30 = 北京时间 08:30
+  workflow_dispatch:        # 支持手动运行
+
+permissions:
+  contents: read
+  actions: write            # 用于删除旧的运行记录
+
+jobs:
+  lottery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install playwright requests
+          python -m playwright install --with-deps chromium
+
+      - name: Run lottery
+        env:
+          SEUS_EMAIL: ${{ secrets.SEUS_EMAIL }}
+          SEUS_PASSWORD: ${{ secrets.SEUS_PASSWORD }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python lottery.py
+
+      - name: Delete old workflow runs (keep only this one)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CURRENT: ${{ github.run_id }}
+        run: |
+          gh api "repos/$REPO/actions/workflows/lottery.yml/runs?per_page=100" --paginate \
+            -q ".workflow_runs[] | select(.id != $CURRENT) | .id" |
+          while read id; do
+            echo "Deleting run $id"
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" || true
+          done
