@@ -85,6 +85,33 @@ def close_popup(page):
     page.wait_for_timeout(1000)
 
 
+def parse_prize(text: str) -> str:
+    """从弹窗文字中提取奖品名，如 '20.00 SEC'、'昵称颜色卡「RedName Benefits」· 30 天'"""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    if "获得" in lines:
+        idx = lines.index("获得")
+        if idx + 1 < len(lines):
+            return lines[idx + 1]
+    flat = " ".join(text.split())
+    m = re.search(r"获得\s*(.+?)\s*(?:已到账|已自动|关闭|Close|$)", flat)
+    if m:
+        s = m.group(1).strip()
+        # 去掉重复，如 "20.00 SEC 20.00 SEC 20.00 SEC" -> "20.00 SEC"
+        r = re.match(r"^(.+?)(?:\s+\1)+$", s)
+        return r.group(1) if r else s
+    return flat
+
+
+def wait_lottery_page(page):
+    """等待抽奖页加载完成（次数用完后'立即抽奖'按钮可能消失，故不依赖它）"""
+    page.get_by_text("幸运大转盘").first.wait_for(timeout=30000)
+    for _ in range(15):  # 等积分数据加载，最多约 15 秒
+        if get_points(page) != "未知":
+            break
+        page.wait_for_timeout(1000)
+    page.wait_for_timeout(1000)
+
+
 def draw_once(page) -> str:
     """点击立即抽奖并返回结果文字"""
     page.get_by_text("立即抽奖").first.click()
@@ -93,7 +120,7 @@ def draw_once(page) -> str:
         dialog = page.locator('[role="dialog"], [role="alertdialog"]').first
         dialog.wait_for(state="visible", timeout=20000)
         page.wait_for_timeout(800)
-        result = " ".join(dialog.inner_text().split())
+        result = parse_prize(dialog.inner_text())
     except PWTimeout:
         # 没有弹窗时，读取“本轮结果”区域
         page.wait_for_timeout(3000)
@@ -119,8 +146,7 @@ def main():
             login(page)
 
             page.goto(LOTTERY_URL, wait_until="domcontentloaded")
-            page.get_by_text("立即抽奖").first.wait_for(timeout=30000)
-            page.wait_for_timeout(2000)
+            wait_lottery_page(page)
 
             before = get_points(page)
             remaining = get_remaining(page)
@@ -134,11 +160,14 @@ def main():
                 results.append(f"第{i + 1}次：{r}")
                 page.wait_for_timeout(1500)
 
-            page.reload(wait_until="domcontentloaded")
-            page.get_by_text("立即抽奖").first.wait_for(timeout=30000)
-            page.wait_for_timeout(2000)
-            after = get_points(page)
-            left = get_remaining(page)
+            try:
+                page.reload(wait_until="domcontentloaded")
+                wait_lottery_page(page)
+                after = get_points(page)
+                left = get_remaining(page)
+            except Exception as e:  # 抽奖已完成，读取失败也照常推送
+                print("读取抽奖后积分失败:", e)
+                after, left = "未知", -1
 
             msg = [
                 "🎰 SEUS 每日抽奖",
