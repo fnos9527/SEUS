@@ -9,7 +9,7 @@ import requests
 from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
 
 BASE = "https://s.eus"
-LOGIN_URL = f"{BASE}/zh/auth/login"
+HOME_URL = f"{BASE}/zh"
 LOTTERY_URL = f"{BASE}/zh/lottery"
 MAX_DRAWS = 3
 
@@ -50,23 +50,56 @@ def get_remaining(page) -> int:
     return int(m.group(1)) if m else -1
 
 
-def login(page):
-    page.goto(LOGIN_URL, wait_until="domcontentloaded")
-    page.wait_for_timeout(2000)
-    # 切换到“账号密码”标签
-    page.get_by_text("账号密码", exact=True).first.click()
-    page.wait_for_timeout(800)
+def is_logged_out(page) -> bool:
+    """未登录时页头有“立即加入”按钮"""
+    btn = page.get_by_text("立即加入", exact=True)
+    return btn.count() > 0 and btn.first.is_visible()
 
+
+def login(page):
+    """登录已改为首页弹窗形式：打开弹窗 -> 展开“账号密码登录” -> 填写 -> 回车提交"""
+    page.goto(HOME_URL, wait_until="domcontentloaded")
+    page.wait_for_timeout(3000)
+
+    pwd_input = page.locator('input[type="password"]').first
+
+    # 1. 打开登录弹窗（点页头/侧栏的“登录”）
+    if not pwd_input.is_visible():
+        page.get_by_text("登录", exact=True).first.click()
+        page.wait_for_timeout(1500)
+
+    # 2. 展开“账号密码登录”
+    if not pwd_input.is_visible():
+        page.get_by_text("账号密码登录").first.click()
+        page.wait_for_timeout(1000)
+
+    pwd_input.wait_for(state="visible", timeout=15000)
+
+    # 3. 填写账号密码
     email_input = page.locator(
-        'input[type="email"], input[name="email"], input[autocomplete="email"], input[autocomplete="username"]'
+        'input[type="email"], input[name="email"], input[autocomplete="email"], '
+        'input[autocomplete="username"], input[type="text"]'
     ).first
     email_input.fill(EMAIL)
-    page.locator('input[type="password"]').first.fill(PASSWORD)
+    pwd_input.fill(PASSWORD)
 
-    page.get_by_role("button", name=re.compile(r"^\s*登录\s*$")).first.click()
-    # 等待跳离登录页
-    page.wait_for_url(lambda url: "/auth/login" not in url, timeout=30000)
-    print("登录成功:", page.url)
+    # 4. 提交：在密码框回车，避免点到页头的“登录”按钮
+    pwd_input.press("Enter")
+
+    # 5. 等待登录完成：密码框消失且“立即加入”按钮消失
+    for _ in range(30):
+        page.wait_for_timeout(1000)
+        try:
+            if not pwd_input.is_visible() and not is_logged_out(page):
+                print("登录成功:", page.url)
+                return
+        except Exception:
+            pass
+
+    page.screenshot(path="login_failed.png", full_page=True)
+    raise RuntimeError(
+        "登录失败：30 秒内未检测到登录状态（可能账号密码错误或出现验证码），已保存截图 login_failed.png"
+    )
 
 
 def close_popup(page):
@@ -180,6 +213,10 @@ def main():
             msg += ["", f"抽奖后积分：{after} SEC", f"剩余次数：{left if left >= 0 else '未知'}"]
             send_tg("\n".join(msg))
         except Exception as e:
+            try:
+                page.screenshot(path="error.png", full_page=True)
+            except Exception:
+                pass
             send_tg(f"❌ SEUS 抽奖失败\n账号：{EMAIL}\n错误：{e}\n页面：{page.url}")
             raise
         finally:
