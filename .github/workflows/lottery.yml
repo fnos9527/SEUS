@@ -33,6 +33,14 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python lottery.py
 
+      - name: Upload screenshot on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: error-screenshot
+          path: "*.png"
+          if-no-files-found: ignore
+
       - name: Delete old workflow runs (keep only this one)
         if: always()
         env:
