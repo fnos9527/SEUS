@@ -34,6 +34,38 @@ def send_tg(text: str):
         print("TG 推送失败:", e)
 
 
+def send_tg_photo(path: str, caption: str = ""):
+    """把截图发到 TG，方便排查"""
+    if not TG_TOKEN or not TG_CHAT_ID or not os.path.exists(path):
+        return
+    try:
+        with open(path, "rb") as f:
+            requests.post(
+                f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto",
+                data={"chat_id": TG_CHAT_ID, "caption": caption[:1000]},
+                files={"photo": f},
+                timeout=60,
+            )
+    except Exception as e:
+        print("TG 截图推送失败:", e)
+
+
+def dump_page(page):
+    """把当前页面的文字和输入框信息打印到日志，方便排查"""
+    try:
+        print("=" * 20, "页面调试信息", "=" * 20)
+        print("URL:", page.url)
+        print("标题:", page.title())
+        print("页面文字(前2000字):\n", body_text(page)[:2000])
+        inputs = page.locator("input").evaluate_all(
+            "els => els.map(e => ({type: e.type, name: e.name, placeholder: e.placeholder, visible: !!e.offsetParent}))"
+        )
+        print("输入框:", inputs)
+        print("=" * 52)
+    except Exception as e:
+        print("输出调试信息失败:", e)
+
+
 def body_text(page) -> str:
     return page.locator("body").inner_text()
 
@@ -83,8 +115,18 @@ def login(page):
     email_input.fill(EMAIL)
     pwd_input.fill(PASSWORD)
 
-    # 4. 提交：在密码框回车，避免点到页头的“登录”按钮
-    pwd_input.press("Enter")
+    page.wait_for_timeout(500)
+
+    # 4. 提交：只点“密码框所在表单”里的登录按钮，避免点到页头的“登录”
+    submit = page.locator(
+        'form:has(input[type="password"]) button[type="submit"], '
+        'form:has(input[type="password"]) button:has-text("登录")'
+    ).first
+    if submit.count() > 0 and submit.is_visible():
+        submit.click()
+    else:
+        pwd_input.press("Enter")
+    print("已提交登录表单，当前页面:", page.url)
 
     # 5. 等待登录完成：密码框消失且“立即加入”按钮消失
     for _ in range(30):
@@ -97,6 +139,7 @@ def login(page):
             pass
 
     page.screenshot(path="login_failed.png", full_page=True)
+    dump_page(page)
     raise RuntimeError(
         "登录失败：30 秒内未检测到登录状态（可能账号密码错误或出现验证码），已保存截图 login_failed.png"
     )
@@ -218,6 +261,8 @@ def main():
             except Exception:
                 pass
             send_tg(f"❌ SEUS 抽奖失败\n账号：{EMAIL}\n错误：{e}\n页面：{page.url}")
+            for shot in ("login_failed.png", "error.png"):
+                send_tg_photo(shot, f"SEUS 失败截图 {shot}\n{page.url}")
             raise
         finally:
             browser.close()
