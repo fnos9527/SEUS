@@ -89,7 +89,7 @@ def is_logged_out(page) -> bool:
 
 
 def login(page):
-    """登录已改为首页弹窗形式：打开弹窗 -> 展开“账号密码登录” -> 填写 -> 回车提交"""
+    """登录为弹窗形式：打开弹窗 -> 展开“账号密码登录” -> 填写 -> 点弹窗内“登录”提交"""
     page.goto(HOME_URL, wait_until="domcontentloaded")
     page.wait_for_timeout(3000)
 
@@ -112,20 +112,39 @@ def login(page):
         'input[type="email"], input[name="email"], input[autocomplete="email"], '
         'input[autocomplete="username"], input[type="text"]'
     ).first
-    email_input.fill(EMAIL)
-    pwd_input.fill(PASSWORD)
+    # 逐字输入，确保触发网页的输入事件（直接 fill 有时前端拿不到值）
+    email_input.click()
+    email_input.fill("")
+    email_input.press_sequentially(EMAIL, delay=50)
+    pwd_input.click()
+    pwd_input.fill("")
+    pwd_input.press_sequentially(PASSWORD, delay=50)
+    page.wait_for_timeout(800)
 
-    page.wait_for_timeout(500)
+    # 记录登录相关的接口返回，方便排查
+    def on_response(resp):
+        u = resp.url
+        if resp.request.method == "POST" and any(k in u for k in ("auth", "login", "session", "signin")):
+            try:
+                body = resp.text()[:300]
+            except Exception:
+                body = ""
+            print(f"[登录接口] {resp.status} {u}\n  返回: {body}")
 
-    # 4. 提交：只点“密码框所在表单”里的登录按钮，避免点到页头的“登录”
-    submit = page.locator(
-        'form:has(input[type="password"]) button[type="submit"], '
-        'form:has(input[type="password"]) button:has-text("登录")'
+    page.on("response", on_response)
+
+    # 4. 提交：点击和密码框在同一个弹窗里的“登录”按钮（弹窗中没有 <form>）
+    submit = pwd_input.locator(
+        'xpath=ancestor::*[.//button[normalize-space()="登录"]][1]//button[normalize-space()="登录"]'
     ).first
-    if submit.count() > 0 and submit.is_visible():
+    if submit.count() > 0:
+        print("找到弹窗内的登录按钮，点击提交")
+        submit.scroll_into_view_if_needed()
         submit.click()
     else:
+        print("未找到弹窗内登录按钮，改为回车提交")
         pwd_input.press("Enter")
+    page.wait_for_timeout(2000)
     print("已提交登录表单，当前页面:", page.url)
 
     # 5. 等待登录完成：密码框消失且“立即加入”按钮消失
