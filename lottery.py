@@ -155,15 +155,22 @@ def login(page):
     pwd_input.press_sequentially(PASSWORD, delay=50)
     page.wait_for_timeout(800)
 
-    # 记录登录相关的接口返回，方便排查
+    # 记录登录接口的返回（只看本站 /api/ 下的接口，忽略统计请求）
+    login_result = {}
+
     def on_response(resp):
         u = resp.url
-        if resp.request.method == "POST" and any(k in u for k in ("auth", "login", "session", "signin")):
+        if resp.request.method == "POST" and "s.eus/api/" in u and any(
+            k in u for k in ("auth", "login", "session", "signin")
+        ):
             try:
                 body = resp.text()[:300]
             except Exception:
                 body = ""
             print(f"[登录接口] {resp.status} {u}\n  返回: {body}")
+            if "/login" in u:
+                login_result["status"] = resp.status
+                login_result["body"] = body
 
     page.on("response", on_response)
 
@@ -178,11 +185,29 @@ def login(page):
     else:
         print("未找到弹窗内登录按钮，改为回车提交")
         pwd_input.press("Enter")
+
+    # 5. 以登录接口的返回为准（页面头部的登录状态刷新不及时，不能作为依据）
+    for _ in range(20):
+        if login_result:
+            break
+        page.wait_for_timeout(1000)
     page.wait_for_timeout(2000)
+    page.remove_listener("response", on_response)
     print("已提交登录表单，当前页面:", page.url)
 
-    # 5. 等待登录完成：密码框消失且“立即加入”按钮消失
-    for _ in range(30):
+    if login_result:
+        ok = login_result["status"] < 400 and '"ok"' in login_result["body"]
+        if ok:
+            cookies = [c["name"] for c in page.context.cookies() if "s.eus" in c.get("domain", "")]
+            print("登录接口返回成功，当前 Cookie:", cookies)
+            return
+        page.screenshot(path="login_failed.png", full_page=True)
+        raise RuntimeError(
+            f"登录失败：接口返回 {login_result['status']} {login_result['body']}（请检查账号密码）"
+        )
+
+    # 没捕获到登录接口时，退回到页面判断
+    for _ in range(15):
         page.wait_for_timeout(1000)
         try:
             if not pwd_input.is_visible() and not is_logged_out(page):
@@ -194,7 +219,7 @@ def login(page):
     page.screenshot(path="login_failed.png", full_page=True)
     dump_page(page)
     raise RuntimeError(
-        "登录失败：30 秒内未检测到登录状态（可能账号密码错误或出现验证码），已保存截图 login_failed.png"
+        "登录失败：未检测到登录接口返回，也未检测到登录状态，已保存截图 login_failed.png"
     )
 
 
@@ -278,6 +303,9 @@ def main():
             wait_lottery_page(page)
 
             before = get_points(page)
+            if before == "未知":
+                dump_page(page)
+                print("⚠️ 抽奖页没读到积分，可能登录状态没有生效，请看上面的页面调试信息")
             remaining = get_remaining(page)
             print(f"抽奖前积分: {before}, 今日剩余: {remaining}")
 
