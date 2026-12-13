@@ -88,29 +88,63 @@ def is_logged_out(page) -> bool:
     return btn.count() > 0 and btn.first.is_visible()
 
 
+def click_first_visible(page, candidates, timeout=3000) -> bool:
+    """依次尝试点击候选文字中第一个可见的元素，成功返回 True"""
+    for text, exact in candidates:
+        loc = page.get_by_text(text, exact=exact)
+        for i in range(loc.count()):
+            el = loc.nth(i)
+            try:
+                if el.is_visible():
+                    el.click(timeout=timeout)
+                    print(f"点击了：{text}")
+                    return True
+            except Exception:
+                continue
+    return False
+
+
 def login(page):
-    """登录为弹窗形式：打开弹窗 -> 展开“账号密码登录” -> 填写 -> 点弹窗内“登录”提交"""
+    """
+    兼容两种登录界面：
+      A. 弹窗「加入 SEUS Community」：点“账号密码登录 / 使用邮箱登录”展开输入框
+      B. 完整登录页「登录 欢迎回到 SEUS Community」：点“账号密码”标签页
+    """
     page.goto(HOME_URL, wait_until="domcontentloaded")
     page.wait_for_timeout(3000)
 
-    pwd_input = page.locator('input[type="password"]').first
+    pwd_input = page.locator('input[type="password"]:visible').first
 
-    # 1. 打开登录弹窗（点页头/侧栏的“登录”）
+    # 1. 打开登录界面（点页头/侧栏的“登录”）
     if not pwd_input.is_visible():
-        page.get_by_text("登录", exact=True).first.click()
+        click_first_visible(page, [("登录", True)])
+        page.wait_for_timeout(2500)
+
+    # 2. 切换到账号密码方式（两种界面的文字都尝试，最多重试几轮）
+    switch_candidates = [
+        ("账号密码登录", False),   # 弹窗 A
+        ("使用邮箱登录", False),   # 弹窗 A 的另一种文案
+        ("邮箱登录", False),
+        ("账号密码", True),        # 完整页 B 的标签页
+    ]
+    for _ in range(5):
+        if pwd_input.is_visible():
+            break
+        if not click_first_visible(page, switch_candidates):
+            print("未找到切换账号密码的入口，等待页面加载…")
         page.wait_for_timeout(1500)
 
-    # 2. 展开“账号密码登录”
-    if not pwd_input.is_visible():
-        page.get_by_text("账号密码登录").first.click()
-        page.wait_for_timeout(1000)
-
-    pwd_input.wait_for(state="visible", timeout=15000)
+    try:
+        pwd_input.wait_for(state="visible", timeout=15000)
+    except PWTimeout:
+        page.screenshot(path="login_failed.png", full_page=True)
+        dump_page(page)
+        raise RuntimeError("没有找到密码输入框（登录界面可能又改版了），已保存截图 login_failed.png")
 
     # 3. 填写账号密码
     email_input = page.locator(
-        'input[type="email"], input[name="email"], input[autocomplete="email"], '
-        'input[autocomplete="username"], input[type="text"]'
+        'input[placeholder*="邮箱"]:visible, input[type="email"]:visible, input[name="email"]:visible, '
+        'input[autocomplete="email"]:visible, input[autocomplete="username"]:visible, input[type="text"]:visible'
     ).first
     # 逐字输入，确保触发网页的输入事件（直接 fill 有时前端拿不到值）
     email_input.click()
